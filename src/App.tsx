@@ -21,6 +21,37 @@ const styleTag = `
     transform: scale(1.1); 
     z-index: 20;
   }
+  .reaction-bubble {
+    position: absolute;
+    top: -35px;
+    left: 50%;
+    transform: translateX(-50%);
+    background: #fff;
+    color: #000;
+    padding: 4px 10px;
+    border-radius: 12px;
+    font-weight: bold;
+    font-size: 14px;
+    white-space: nowrap;
+    box-shadow: 0 4px 6px rgba(0,0,0,0.3);
+    z-index: 100;
+    animation: popIn 0.2s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+    pointer-events: none;
+  }
+  .reaction-bubble::after {
+    content: '';
+    position: absolute;
+    bottom: -5px;
+    left: 50%;
+    transform: translateX(-50%);
+    border-width: 5px 5px 0;
+    border-style: solid;
+    border-color: #fff transparent transparent transparent;
+  }
+  @keyframes popIn {
+    0% { transform: translateX(-50%) scale(0.5); opacity: 0; }
+    100% { transform: translateX(-50%) scale(1); opacity: 1; }
+  }
 `;
 
 // --- ЛОГІКА ТА ПРАВИЛА ---
@@ -40,11 +71,12 @@ const getRoundData = (roundNum: number, numPlayers: number) => {
   
   const specialIdx = roundNum - MAX_NORMAL - 1; 
   const typeIdx = Math.floor(specialIdx / numPlayers);
+  const subIdx = (specialIdx % numPlayers) + 1; 
   
-  if (typeIdx === 0) return { label: 'Т', cards: MAX_NORMAL, isNoBid: false, isNoTrump: false, isDark: true };
-  if (typeIdx === 1) return { label: 'Б', cards: MAX_NORMAL, isNoBid: false, isNoTrump: true, isDark: false };
-  if (typeIdx === 2) return { label: 'М', cards: MAX_NORMAL, isNoBid: true, isNoTrump: false, isDark: false };
-  if (typeIdx === 3) return { label: 'З', cards: MAX_NORMAL, isNoBid: true, isNoTrump: false, isDark: false };
+  if (typeIdx === 0) return { label: `Т${subIdx}`, cards: MAX_NORMAL, isNoBid: false, isNoTrump: false, isDark: true };
+  if (typeIdx === 1) return { label: `Б${subIdx}`, cards: MAX_NORMAL, isNoBid: false, isNoTrump: true, isDark: false };
+  if (typeIdx === 2) return { label: `М${subIdx}`, cards: MAX_NORMAL, isNoBid: true, isNoTrump: false, isDark: false };
+  if (typeIdx === 3) return { label: `З${subIdx}`, cards: MAX_NORMAL, isNoBid: true, isNoTrump: false, isDark: false };
   
   return { label: 'END', cards: 0, isNoBid: true, isNoTrump: true, isDark: false };
 };
@@ -93,8 +125,12 @@ export default function App() {
   const [selectedCardIdx, setSelectedCardIdx] = useState<number | null>(null)
   const [viewLastTrick, setViewLastTrick] = useState(false)
   
+  const [reactions, setReactions] = useState<Record<string, string>>({})
+  
   const prevTurnRef = useRef<number | null>(null)
   const prevTableLenRef = useRef<number>(0)
+  const channelRef = useRef<any>(null)
+  const reactionTimeouts = useRef<Record<string, ReturnType<typeof setTimeout>>>({})
 
   // --- ЗВУКИ ---
   const playSound = (type: 'move' | 'yourTurn') => {
@@ -119,7 +155,7 @@ export default function App() {
     } catch (e) { console.error("Audio API error", e); }
   }
 
-  // --- ІНІЦІАЛІЗАЦІЯ ---
+  // --- ІНІЦІАЛІЗАЦІЯ ТА РЕАКЦІЇ ---
   useEffect(() => {
     const saved = localStorage.getItem('mapy_session');
     if (saved) {
@@ -142,16 +178,54 @@ export default function App() {
     window.location.reload();
   };
 
+  const showReaction = (playerId: string, text: string) => {
+    setReactions(prev => ({ ...prev, [playerId]: text }));
+    if (reactionTimeouts.current[playerId]) {
+      clearTimeout(reactionTimeouts.current[playerId]);
+    }
+    reactionTimeouts.current[playerId] = setTimeout(() => {
+      setReactions(prev => {
+        const next = { ...prev };
+        delete next[playerId];
+        return next;
+      });
+    }, 2500);
+  };
+
+  const sendReaction = async (text: string) => {
+    if (!channelRef.current || !myId) return;
+    showReaction(myId, text); 
+    await channelRef.current.send({
+      type: 'broadcast',
+      event: 'reaction',
+      payload: { playerId: myId, text },
+    });
+  };
+
   useEffect(() => {
     if (!gameId) return;
-    const channel = supabase.channel(`game-${gameId}`).on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'games', filter: `id=eq.${gameId}` }, 
-    (payload) => setGameState(payload.new.game_state)).subscribe();
+    const channel = supabase.channel(`game-${gameId}`);
+    channelRef.current = channel;
+
+    channel
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'games', filter: `id=eq.${gameId}` }, 
+        (payload) => setGameState(payload.new.game_state)
+      )
+      .on('broadcast', { event: 'reaction' }, ({ payload }) => {
+        showReaction(payload.playerId, payload.text);
+      })
+      .subscribe();
+
     const load = async () => {
       const { data } = await supabase.from('games').select('game_state').eq('id', gameId).single();
       if (data) setGameState(data.game_state);
     }
     load();
-    return () => { supabase.removeChannel(channel) }
+    
+    return () => { 
+      supabase.removeChannel(channel); 
+      channelRef.current = null; 
+    }
   }, [gameId]);
 
   useEffect(() => {
@@ -169,7 +243,6 @@ export default function App() {
   // --- ГРАВЕЦЬ ТА ВАЛІДАЦІЯ ---
   const myData = gameState?.players?.find((p: any) => p.id === myId)
   
-  // Додано сувору перевірку статусу PLAYING, щоб не можна було ходити під час RESOLVING_TRICK
   const isMyTurn = gameState?.status === 'BIDDING' 
     ? gameState.players[gameState.bidTurnIndex]?.id === myId 
     : (gameState?.status === 'PLAYING' && gameState?.players[gameState.playTurnIndex]?.id === myId);
@@ -269,7 +342,7 @@ export default function App() {
       ...gameState, status: roundData.isNoBid ? 'PLAYING' : 'BIDDING', 
       bidTurnIndex: (gameState.dealerIndex + 1) % numPlayers, playTurnIndex: (gameState.dealerIndex + 1) % numPlayers,
       table: [], lastTrick: null, lastTrickInfo: null, trickWinnerId: null,
-      round: { ...gameState.round, current: nextNum, label: roundData.label } 
+      round: { ...gameState.round, current: nextNum, label: roundData.label, isDark: roundData.isDark } 
     }
     
     newState.players.forEach((p: any) => {
@@ -325,7 +398,6 @@ export default function App() {
     newState.playTurnIndex = (newState.playTurnIndex + 1) % newState.players.length;
     setSelectedCardIdx(null); setJokerAction(null);
 
-    // Блокування столу після останньої карти
     if (newState.table.length === newState.players.length) {
       newState.status = 'RESOLVING_TRICK';
       
@@ -353,19 +425,20 @@ export default function App() {
     state.lastTrick = [...state.table]; 
     state.table = []; state.leadSuit = null; state.trickWinnerId = null;
     state.playTurnIndex = state.players.indexOf(winner);
-    state.status = 'PLAYING'; // Відновлення можливості ходу
+    state.status = 'PLAYING';
 
     if (state.players[0].hand.length === 0) {
       const results: any = { label: state.round.label, trumpSuit: state.round.type === 'NoTrump' ? '🚫' : state.round.trumpCard?.suit, stats: {} };
       state.players.forEach((p: any) => {
         let rScore = 0;
-        if (state.round.label === 'М') rScore = (p.tricks === 0) ? 50 : p.tricks * -10;
-        else if (state.round.label === 'З') rScore = (p.tricks === 0) ? -50 : p.tricks * 10;
+        if (state.round.label.startsWith('М')) rScore = (p.tricks === 0) ? 50 : p.tricks * -10;
+        else if (state.round.label.startsWith('З')) rScore = (p.tricks === 0) ? -50 : p.tricks * 10;
         else {
           if (p.bid === p.tricks) rScore = (p.bid === 0) ? 5 : p.bid * 10;
           else if (p.tricks > p.bid) rScore = p.tricks;
           else rScore = -(p.bid - p.tricks) * 10;
-          if (state.round.label === 'Т') rScore *= 2;
+          
+          if (state.round.label.startsWith('Т')) rScore *= 2;
         }
         results.stats[p.id] = { bid: p.bid, score: rScore }; p.score += rScore;
       });
@@ -513,7 +586,8 @@ export default function App() {
           
           <div style={{ display: 'flex', justifyContent: 'center', gap: '8px', marginBottom: '15px', flexWrap: 'wrap' }}>
             {gameState.players.map((p: any, idx: number) => (
-              <div key={p.id} style={{ border: p.id === gameState.players[gameState.bidTurnIndex]?.id ? '2px solid #007bff' : '1px solid #333', padding: '8px', borderRadius: '8px', background: '#1e1e1e', minWidth: '70px', fontSize: '12px' }}>
+              <div key={p.id} style={{ position: 'relative', border: p.id === gameState.players[gameState.bidTurnIndex]?.id ? '2px solid #007bff' : '1px solid #333', padding: '8px', borderRadius: '8px', background: '#1e1e1e', minWidth: '70px', fontSize: '12px' }}>
+                {reactions[p.id] && <div className="reaction-bubble">{reactions[p.id]}</div>}
                 {gameState.dealerIndex === idx ? '👑 ' : ''}{p.name}<br/>
                 <small style={{color: p.bid !== null ? '#4CAF50' : '#ffc107'}}>{p.bid !== null ? `Замов: ${p.bid}` : 'Думає'}</small>
               </div>
@@ -539,8 +613,15 @@ export default function App() {
               </div>
             </div>
           ) : <p style={{color: '#aaa', fontSize: '16px'}}>Черга: {gameState.players[gameState.bidTurnIndex].name}</p>}
+          
+          <div style={{ display: 'flex', justifyContent: 'center', gap: '8px', marginTop: '15px' }}>
+            {['Можна жити', `${gameState.players[gameState.dealerIndex]?.name || 'Ділер'} цікаві мапи роздав`].map(r => (
+              <button key={r} onClick={() => sendReaction(r)} style={{ background: '#333', border: '1px solid #555', color: 'white', borderRadius: '15px', padding: '6px 12px', cursor: 'pointer', fontSize: '12px', fontWeight: 'bold' }}>{r}</button>
+            ))}
+          </div>
+
           <div className="card-container">
-            {myData?.hand.map((c: any, i: number) => <CardUI key={i} card={c} disabled={true} hidden={gameState.round.label === 'Т'} />)}
+            {myData?.hand.map((c: any, i: number) => <CardUI key={i} card={c} disabled={true} hidden={gameState.round.isDark} />)}
           </div>
         </div>
       )}
@@ -549,7 +630,8 @@ export default function App() {
         <div>
           <div style={{ display: 'flex', justifyContent: 'center', gap: '8px', marginBottom: '10px', flexWrap: 'wrap' }}>
             {gameState.players.map((p: any, idx: number) => (
-               <div key={p.id} style={{ border: p.id === gameState.players[gameState.playTurnIndex]?.id && gameState.status === 'PLAYING' ? '2px solid #ffc107' : '1px solid #333', padding: '6px', borderRadius: '6px', background: '#1e1e1e', minWidth: '60px', fontSize: '11px' }}>
+               <div key={p.id} style={{ position: 'relative', border: p.id === gameState.players[gameState.playTurnIndex]?.id && gameState.status === 'PLAYING' ? '2px solid #ffc107' : '1px solid #333', padding: '6px', borderRadius: '6px', background: '#1e1e1e', minWidth: '60px', fontSize: '11px' }}>
+                 {reactions[p.id] && <div className="reaction-bubble">{reactions[p.id]}</div>}
                  {gameState.dealerIndex === idx ? '👑 ' : ''}{p.name}<br/><small style={{color:'#ffc107'}}>{p.tricks}/{p.bid !== null ? p.bid : '-'}</small>
                </div>
             ))}
@@ -593,9 +675,15 @@ export default function App() {
             </div>
           )}
 
+          <div style={{ display: 'flex', justifyContent: 'center', gap: '8px', margin: '15px 0' }}>
+            {['Вау!', 'Сука!!', 'Ахахахах'].map(r => (
+              <button key={r} onClick={() => sendReaction(r)} style={{ background: '#333', border: '1px solid #555', color: 'white', borderRadius: '15px', padding: '6px 12px', cursor: 'pointer', fontSize: '12px', fontWeight: 'bold' }}>{r}</button>
+            ))}
+          </div>
+
           <div className="card-container">
             {myData?.hand.map((c: any, i: number) => (
-              <CardUI key={i} card={c} isSelected={selectedCardIdx === i} onClick={() => handleCardClick(i)} disabled={!isMyTurn} hidden={gameState.round.label === 'Т' && false} />
+              <CardUI key={i} card={c} isSelected={selectedCardIdx === i} onClick={() => handleCardClick(i)} disabled={!isMyTurn} hidden={false} />
             ))}
           </div>
         </div>
@@ -640,9 +728,9 @@ export default function App() {
           <h2 style={{color:'#28a745', marginTop: 0}}>Раунд {gameState.round.label} завершено</h2>
           {(() => {
             const label = gameState.round.label;
-            const tMult = label === 'Т' ? 2 : 1;
-            if (label === 'М') return myData?.tricks === 0 ? <p style={{fontSize: '18px', color: '#4CAF50'}}>МІЗЕР! (+50)</p> : <p style={{fontSize: '16px', color: '#ff4444'}}>Штраф: {myData?.tricks * -10}</p>;
-            if (label === 'З') return myData?.tricks === 0 ? <p style={{fontSize: '18px', color: '#ff4444'}}>Жодної взятки! (-50)</p> : <p style={{fontSize: '16px', color: '#4CAF50'}}>Золотий збір: +{myData?.tricks * 10}</p>;
+            const tMult = label.startsWith('Т') ? 2 : 1;
+            if (label.startsWith('М')) return myData?.tricks === 0 ? <p style={{fontSize: '18px', color: '#4CAF50'}}>МІЗЕР! (+50)</p> : <p style={{fontSize: '16px', color: '#ff4444'}}>Штраф: {myData?.tricks * -10}</p>;
+            if (label.startsWith('З')) return myData?.tricks === 0 ? <p style={{fontSize: '18px', color: '#ff4444'}}>Жодної взятки! (-50)</p> : <p style={{fontSize: '16px', color: '#4CAF50'}}>Золотий збір: +{myData?.tricks * 10}</p>;
             
             if (myData?.bid === myData?.tricks) return myData?.bid === 0 ? <p style={{fontSize: '18px', color: '#4CAF50', fontWeight: 'bold'}}>Пас! (+{5 * tMult})</p> : <p style={{fontSize: '16px'}}>Ідеально! (+{myData?.bid * 10 * tMult})</p>;
             else if (myData?.tricks > myData?.bid) return <p style={{fontSize: '16px', color: '#ffc107'}}>Перебір. (+{myData?.tricks * tMult})</p>;
