@@ -43,7 +43,6 @@ const getRoundData = (roundNum: number, numPlayers: number) => {
   
   if (typeIdx === 0) return { label: 'Т', cards: MAX_NORMAL, isNoBid: false, isNoTrump: false, isDark: true };
   if (typeIdx === 1) return { label: 'Б', cards: MAX_NORMAL, isNoBid: false, isNoTrump: true, isDark: false };
-  // Для Мізера (М) та Золотої (З) козир РОЗДАЄТЬСЯ (isNoTrump: false)
   if (typeIdx === 2) return { label: 'М', cards: MAX_NORMAL, isNoBid: true, isNoTrump: false, isDark: false };
   if (typeIdx === 3) return { label: 'З', cards: MAX_NORMAL, isNoBid: true, isNoTrump: false, isDark: false };
   
@@ -72,7 +71,6 @@ const findTrickWinner = (table: any[], trumpSuit: string | null, leadSuit: strin
     
     const isTrump = pcSuit === trumpSuit; const bestIsTrump = bcSuit === trumpSuit;
     
-    // Найменша віддає будь-якій карті (отримує індекс -1)
     const val = pc.action === 'LOWEST' ? -1 : ALL_RANKS.indexOf(pc.rank); 
     const bestVal = bestCard.action === 'LOWEST' ? -1 : ALL_RANKS.indexOf(bestCard.rank);
     
@@ -157,12 +155,12 @@ export default function App() {
   }, [gameId]);
 
   useEffect(() => {
-    if (!gameState || gameState.status !== 'PLAYING') return;
+    if (!gameState || !['PLAYING', 'RESOLVING_TRICK'].includes(gameState.status)) return;
     const currentTurnIdx = gameState.playTurnIndex;
     const currentTableLen = gameState.table.length;
 
     if (currentTableLen > prevTableLenRef.current) playSound('move');
-    if (currentTurnIdx !== prevTurnRef.current && gameState.players[currentTurnIdx]?.id === myId) playSound('yourTurn');
+    if (currentTurnIdx !== prevTurnRef.current && gameState.players[currentTurnIdx]?.id === myId && gameState.status === 'PLAYING') playSound('yourTurn');
 
     prevTurnRef.current = currentTurnIdx;
     prevTableLenRef.current = currentTableLen;
@@ -170,9 +168,11 @@ export default function App() {
 
   // --- ГРАВЕЦЬ ТА ВАЛІДАЦІЯ ---
   const myData = gameState?.players?.find((p: any) => p.id === myId)
+  
+  // Додано сувору перевірку статусу PLAYING, щоб не можна було ходити під час RESOLVING_TRICK
   const isMyTurn = gameState?.status === 'BIDDING' 
     ? gameState.players[gameState.bidTurnIndex]?.id === myId 
-    : gameState?.players[gameState.playTurnIndex]?.id === myId
+    : (gameState?.status === 'PLAYING' && gameState?.players[gameState.playTurnIndex]?.id === myId);
 
   const validatePlay = (card: any) => {
     if (card.isJoker) return true;
@@ -325,7 +325,10 @@ export default function App() {
     newState.playTurnIndex = (newState.playTurnIndex + 1) % newState.players.length;
     setSelectedCardIdx(null); setJokerAction(null);
 
+    // Блокування столу після останньої карти
     if (newState.table.length === newState.players.length) {
+      newState.status = 'RESOLVING_TRICK';
+      
       const winnerData = findTrickWinner(newState.table, newState.round.type === 'NoTrump' ? null : newState.round.trumpCard?.suit, newState.leadSuit);
       const winner = newState.players.find((p: any) => p.id === winnerData.winnerId);
       
@@ -350,6 +353,7 @@ export default function App() {
     state.lastTrick = [...state.table]; 
     state.table = []; state.leadSuit = null; state.trickWinnerId = null;
     state.playTurnIndex = state.players.indexOf(winner);
+    state.status = 'PLAYING'; // Відновлення можливості ходу
 
     if (state.players[0].hand.length === 0) {
       const results: any = { label: state.round.label, trumpSuit: state.round.type === 'NoTrump' ? '🚫' : state.round.trumpCard?.suit, stats: {} };
@@ -408,7 +412,7 @@ export default function App() {
   }
 
   const ScoreTable = () => {
-    if (!gameState || !['BIDDING', 'PLAYING', 'SCORING', 'END'].includes(gameState.status)) return null;
+    if (!gameState || !['BIDDING', 'PLAYING', 'RESOLVING_TRICK', 'SCORING', 'END'].includes(gameState.status)) return null;
     return (
       <div style={{ marginTop: '30px', overflowX: 'auto' }}>
         <table border={1} style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px', background: '#1e1e1e', textAlign: 'center' }}>
@@ -541,11 +545,11 @@ export default function App() {
         </div>
       )}
 
-      {gameState?.status === 'PLAYING' && (
+      {['PLAYING', 'RESOLVING_TRICK'].includes(gameState?.status) && (
         <div>
           <div style={{ display: 'flex', justifyContent: 'center', gap: '8px', marginBottom: '10px', flexWrap: 'wrap' }}>
             {gameState.players.map((p: any, idx: number) => (
-               <div key={p.id} style={{ border: p.id === gameState.players[gameState.playTurnIndex]?.id ? '2px solid #ffc107' : '1px solid #333', padding: '6px', borderRadius: '6px', background: '#1e1e1e', minWidth: '60px', fontSize: '11px' }}>
+               <div key={p.id} style={{ border: p.id === gameState.players[gameState.playTurnIndex]?.id && gameState.status === 'PLAYING' ? '2px solid #ffc107' : '1px solid #333', padding: '6px', borderRadius: '6px', background: '#1e1e1e', minWidth: '60px', fontSize: '11px' }}>
                  {gameState.dealerIndex === idx ? '👑 ' : ''}{p.name}<br/><small style={{color:'#ffc107'}}>{p.tricks}/{p.bid !== null ? p.bid : '-'}</small>
                </div>
             ))}
@@ -556,7 +560,8 @@ export default function App() {
           </div>
 
           <div style={{fontSize: '18px', margin: '10px 0', fontWeight: 'bold'}}>
-            {isMyTurn ? <span style={{color: '#28a745'}}>Ваш хід!</span> : <span style={{color: '#888'}}>Хід: {gameState.players[gameState.playTurnIndex]?.name}</span>}
+            {gameState.status === 'RESOLVING_TRICK' ? <span style={{color: '#ffc107'}}>Підрахунок взятки...</span> : 
+             isMyTurn ? <span style={{color: '#28a745'}}>Ваш хід!</span> : <span style={{color: '#888'}}>Хід: {gameState.players[gameState.playTurnIndex]?.name}</span>}
           </div>
           
           {gameState.lastTrickInfo && (
