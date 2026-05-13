@@ -14,7 +14,7 @@ const styleTag = `
     touch-action: manipulation; user-select: none; -webkit-tap-highlight-color: transparent; 
     margin: 0; background: #121212; color: #f0f0f0; font-family: system-ui, sans-serif; 
   }
-  .card-container { display: flex; justify-content: center; flex-wrap: wrap; gap: 4px; padding: 10px; margin-top: 15px; }
+  .card-container { display: flex; justify-content: center; flex-wrap: wrap; gap: 6px; padding: 10px; margin-top: 15px; }
   .trick-winner { 
     box-shadow: 0 0 20px #00ff00, inset 0 0 10px #00ff00 !important; 
     border: 2px solid #00ff00 !important; 
@@ -31,7 +31,7 @@ const styleTag = `
     padding: 4px 10px;
     border-radius: 12px;
     font-weight: bold;
-    font-size: 14px;
+    font-size: 20px;
     white-space: nowrap;
     box-shadow: 0 4px 6px rgba(0,0,0,0.3);
     z-index: 100;
@@ -51,6 +51,32 @@ const styleTag = `
   @keyframes popIn {
     0% { transform: translateX(-50%) scale(0.5); opacity: 0; }
     100% { transform: translateX(-50%) scale(1); opacity: 1; }
+  }
+  @keyframes pulsePink {
+    0% { box-shadow: 0 0 0 0 rgba(214, 51, 132, 0.8); border-color: #d63384; }
+    70% { box-shadow: 0 0 40px 20px rgba(214, 51, 132, 0); border-color: #d63384; }
+    100% { box-shadow: 0 0 0 0 rgba(214, 51, 132, 0); border-color: #333; }
+  }
+  .table-active {
+    animation: pulsePink 1.5s infinite;
+    border-color: #d63384 !important;
+  }
+  .bid-global-status {
+    padding: 8px 16px; border-radius: 8px; font-weight: bold; margin-bottom: 15px; display: inline-block; font-size: 14px;
+  }
+  .explosion-container {
+    position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%);
+    pointer-events: none; z-index: 9999;
+  }
+  .particle {
+    position: absolute;
+    font-size: 50px;
+    animation: explodeOut 1.2s cubic-bezier(0.1, 0.8, 0.3, 1) forwards;
+  }
+  @keyframes explodeOut {
+    0% { transform: scale(0.5) translate(0, 0); opacity: 1; }
+    80% { opacity: 1; }
+    100% { transform: scale(1.5) translate(var(--tx), var(--ty)); opacity: 0; }
   }
 `;
 
@@ -124,6 +150,7 @@ export default function App() {
   const [jokerAction, setJokerAction] = useState<any>(null)
   const [selectedCardIdx, setSelectedCardIdx] = useState<number | null>(null)
   const [viewLastTrick, setViewLastTrick] = useState(false)
+  const [showTurnExplosion, setShowTurnExplosion] = useState(false)
   
   const [reactions, setReactions] = useState<Record<string, string>>({})
   
@@ -132,7 +159,7 @@ export default function App() {
   const channelRef = useRef<any>(null)
   const reactionTimeouts = useRef<Record<string, ReturnType<typeof setTimeout>>>({})
 
-  // --- ЗВУКИ ---
+  // --- ЗВУКИ ТА АНІМАЦІЇ ---
   const playSound = (type: 'move' | 'yourTurn') => {
     try {
       const ctx = new (window.AudioContext || (window as any).webkitAudioContext)();
@@ -234,7 +261,11 @@ export default function App() {
     const currentTableLen = gameState.table.length;
 
     if (currentTableLen > prevTableLenRef.current) playSound('move');
-    if (currentTurnIdx !== prevTurnRef.current && gameState.players[currentTurnIdx]?.id === myId && gameState.status === 'PLAYING') playSound('yourTurn');
+    if (currentTurnIdx !== prevTurnRef.current && gameState.players[currentTurnIdx]?.id === myId && gameState.status === 'PLAYING') {
+      playSound('yourTurn');
+      setShowTurnExplosion(true);
+      setTimeout(() => setShowTurnExplosion(false), 1500);
+    }
 
     prevTurnRef.current = currentTurnIdx;
     prevTableLenRef.current = currentTableLen;
@@ -342,7 +373,7 @@ export default function App() {
       ...gameState, status: roundData.isNoBid ? 'PLAYING' : 'BIDDING', 
       bidTurnIndex: (gameState.dealerIndex + 1) % numPlayers, playTurnIndex: (gameState.dealerIndex + 1) % numPlayers,
       table: [], lastTrick: null, lastTrickInfo: null, trickWinnerId: null,
-      round: { ...gameState.round, current: nextNum, label: roundData.label, isDark: roundData.isDark } 
+      round: { ...gameState.round, current: nextNum, label: roundData.label, isDark: roundData.isDark, cards: roundData.cards } 
     }
     
     newState.players.forEach((p: any) => {
@@ -448,6 +479,28 @@ export default function App() {
   }
 
   // --- UI КОМПОНЕНТИ ---
+  const getRoleEmojis = (idx: number) => {
+    let emojis = '';
+    if (gameState.dealerIndex === idx) emojis += '🎴 ';
+    if ((gameState.dealerIndex + 1) % gameState.players.length === idx) emojis += '▶️ ';
+    if (gameState.status === 'BIDDING' && gameState.bidTurnIndex === idx) emojis += '👓 ';
+    if (['PLAYING', 'RESOLVING_TRICK'].includes(gameState.status) && gameState.playTurnIndex === idx) emojis += '🟢 ';
+    return emojis;
+  };
+
+  const renderGlobalBidStatus = () => {
+    if (!['PLAYING', 'RESOLVING_TRICK'].includes(gameState.status)) return null;
+    if (gameState.round.label.startsWith('М') || gameState.round.label.startsWith('З')) return null;
+
+    const totalBids = gameState.players.reduce((acc: number, p: any) => acc + (p.bid !== null ? p.bid : 0), 0);
+    const totalTricksInRound = gameState.round.cards;
+    const diff = totalBids - totalTricksInRound;
+
+    if (diff < 0) return <div className="bid-global-status" style={{background: 'rgba(220, 53, 69, 0.2)', color: '#ff4444', border: '1px solid #dc3545'}}>Перебір на {Math.abs(diff)}</div>;
+    if (diff > 0) return <div className="bid-global-status" style={{background: 'rgba(255, 193, 7, 0.2)', color: '#ffc107', border: '1px solid #ffc107'}}>Недобір на {diff}</div>;
+    return <div className="bid-global-status" style={{background: 'rgba(40, 167, 69, 0.2)', color: '#28a745', border: '1px solid #28a745'}}>Замовлено в рівну (0)</div>;
+  };
+
   const getCardLabel = (c: any) => {
     if (c.isJoker && c.declaredSuit) {
       if (c.action === 'HIGHEST') return `${c.playerName} (Найвища ${c.declaredSuit})`;
@@ -458,6 +511,10 @@ export default function App() {
   };
 
   const CardUI = ({ card, label, onClick, isSelected, disabled, small, hidden, isWinner }: any) => {
+    let suitColor = 'black';
+    if (card?.suit === '♥' || card?.suit === '♦') suitColor = '#e53935';
+    else if (card?.suit === '♣') suitColor = '#28a745';
+
     return (
       <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', margin: '3px' }}>
         {label && !hidden && (
@@ -469,16 +526,16 @@ export default function App() {
           onClick={!disabled ? onClick : undefined} 
           className={isWinner ? 'trick-winner' : ''}
           style={{ 
-            width: small ? '50px' : '70px', height: small ? '75px' : '105px', 
+            width: small ? '55px' : '75px', height: small ? '85px' : '110px', 
             background: hidden ? 'repeating-linear-gradient(45deg, #111, #111 5px, #222 5px, #222 10px)' : 'white', 
             color: hidden ? 'transparent' : 'black', borderRadius: '8px', 
             display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'center', 
-            fontSize: small ? '16px' : '24px', fontWeight: 'bold', 
+            fontSize: small ? '20px' : '32px', fontWeight: 'bold', 
             cursor: disabled ? 'default' : 'pointer', border: isSelected ? '3px solid #28a745' : '1px solid #ccc', 
             boxShadow: '0 2px 5px rgba(0,0,0,0.5)', transform: isSelected ? 'translateY(-15px)' : 'none', 
             transition: 'all 0.2s ease', zIndex: isSelected ? 10 : 1 
           }}>
-          {!hidden ? (<><div>{card?.rank}</div><div style={{ color: (card?.suit === '♥' || card?.suit === '♦') ? 'red' : 'black' }}>{card?.suit}</div></>) : <div style={{color:'#555'}}>?</div>}
+          {!hidden ? (<><div>{card?.rank}</div><div style={{ color: suitColor }}>{card?.suit}</div></>) : <div style={{color:'#555'}}>?</div>}
         </div>
       </div>
     );
@@ -494,7 +551,7 @@ export default function App() {
               <th rowSpan={2} style={{ padding: '8px' }}>№</th>
               {gameState.players.map((p: any, idx: number) => (
                 <th key={p.id} colSpan={2} style={{ padding: '8px', color: p.id === myId ? '#4CAF50' : 'white', border: gameState.dealerIndex === idx && gameState.status !== 'END' ? '2px solid gold' : 'none' }}>
-                   {gameState.dealerIndex === idx && gameState.status !== 'END' ? '👑 ' : ''}{p.name}
+                   {gameState.dealerIndex === idx && gameState.status !== 'END' ? '🎴 ' : ''}{p.name}
                 </th>
               ))}
             </tr>
@@ -505,13 +562,13 @@ export default function App() {
           <tbody>
             {gameState.history.map((row: any, i: number) => (
               <tr key={i} style={{borderBottom: '1px solid #333'}}>
-                <td style={{ fontWeight: 'bold' }}>{row.label} <span style={{color: (row.trumpSuit === '♥' || row.trumpSuit === '♦') ? 'red' : 'white'}}>{row.trumpSuit}</span></td>
+                <td style={{ fontWeight: 'bold' }}>{row.label} <span style={{color: (row.trumpSuit === '♥' || row.trumpSuit === '♦') ? '#e53935' : (row.trumpSuit === '♣' ? '#28a745' : 'white')}}>{row.trumpSuit}</span></td>
                 {gameState.players.map((p: any) => (<React.Fragment key={p.id}><td>{row.stats[p.id]?.bid}</td><td style={{ color: row.stats[p.id]?.score < 0 ? '#ff4444' : '#4CAF50' }}>{row.stats[p.id]?.score}</td></React.Fragment>))}
               </tr>
             ))}
             {gameState.status !== 'SCORING' && gameState.status !== 'END' && (
               <tr style={{ background: 'rgba(255, 215, 0, 0.1)' }}>
-                <td style={{ fontWeight: 'bold' }}>{gameState.round.label} <span style={{color: (gameState.round.trumpCard?.suit === '♥' || gameState.round.trumpCard?.suit === '♦') ? 'red' : 'white'}}>{gameState.round.type === 'NoTrump' ? '🚫' : gameState.round.trumpCard?.suit}</span></td>
+                <td style={{ fontWeight: 'bold' }}>{gameState.round.label} <span style={{color: (gameState.round.trumpCard?.suit === '♥' || gameState.round.trumpCard?.suit === '♦') ? '#e53935' : (gameState.round.trumpCard?.suit === '♣' ? '#28a745' : 'white')}}>{gameState.round.type === 'NoTrump' ? '🚫' : gameState.round.trumpCard?.suit}</span></td>
                 {gameState.players.map((p: any) => (<React.Fragment key={p.id}><td style={{ fontWeight: 'bold', color: 'gold' }}>{p.bid !== null ? p.bid : '-'}</td><td>0</td></React.Fragment>))}
               </tr>
             )}
@@ -543,6 +600,19 @@ export default function App() {
         <span style={{background: '#222', padding: '4px 8px', borderRadius: '10px'}}>ID: {gameId}</span>
         <button onClick={clearSession} style={{ background: 'none', border: 'none', color: '#ff4444', cursor: 'pointer', fontWeight: 'bold' }}>Вийти</button>
       </div>
+
+      {/* ВИБУХ 🏁 ПРИ ПЕРЕХОДІ ХОДУ */}
+      {showTurnExplosion && (
+        <div className="explosion-container">
+           {[...Array(6)].map((_, i) => {
+              const angle = (i * 60) * (Math.PI / 180);
+              const radius = 150;
+              const tx = `${Math.cos(angle) * radius}px`;
+              const ty = `${Math.sin(angle) * radius}px`;
+              return <div key={i} className="particle" style={{'--tx': tx, '--ty': ty} as React.CSSProperties}>🏁</div>
+           })}
+        </div>
+      )}
 
       {gameState?.status === 'LOBBY' && (
         <div style={{ background: '#1e1e1e', padding: '20px', borderRadius: '15px', maxWidth: '350px', margin: '0 auto' }}>
@@ -588,7 +658,7 @@ export default function App() {
             {gameState.players.map((p: any, idx: number) => (
               <div key={p.id} style={{ position: 'relative', border: p.id === gameState.players[gameState.bidTurnIndex]?.id ? '2px solid #007bff' : '1px solid #333', padding: '8px', borderRadius: '8px', background: '#1e1e1e', minWidth: '70px', fontSize: '12px' }}>
                 {reactions[p.id] && <div className="reaction-bubble">{reactions[p.id]}</div>}
-                {gameState.dealerIndex === idx ? '👑 ' : ''}{p.name}<br/>
+                {getRoleEmojis(idx)}{p.name}<br/>
                 <small style={{color: p.bid !== null ? '#4CAF50' : '#ffc107'}}>{p.bid !== null ? `Замов: ${p.bid}` : 'Думає'}</small>
               </div>
             ))}
@@ -614,9 +684,9 @@ export default function App() {
             </div>
           ) : <p style={{color: '#aaa', fontSize: '16px'}}>Черга: {gameState.players[gameState.bidTurnIndex].name}</p>}
           
-          <div style={{ display: 'flex', justifyContent: 'center', gap: '8px', marginTop: '15px' }}>
-            {['Можна жити', `${gameState.players[gameState.dealerIndex]?.name || 'Ділер'} цікаві мапи роздав`].map(r => (
-              <button key={r} onClick={() => sendReaction(r)} style={{ background: '#333', border: '1px solid #555', color: 'white', borderRadius: '15px', padding: '6px 12px', cursor: 'pointer', fontSize: '12px', fontWeight: 'bold' }}>{r}</button>
+          <div style={{ display: 'flex', justifyContent: 'center', gap: '8px', marginTop: '15px', flexWrap: 'wrap' }}>
+            {['Можна жити', `${gameState.players[gameState.dealerIndex]?.name || 'Ділер'} цікаві мапи роздав`, '🫠'].map(r => (
+              <button key={r} onClick={() => sendReaction(r)} style={{ background: '#333', border: '1px solid #555', color: 'white', borderRadius: '15px', padding: '6px 12px', cursor: 'pointer', fontSize: r.length > 2 ? '12px' : '18px', fontWeight: 'bold' }}>{r}</button>
             ))}
           </div>
 
@@ -628,22 +698,41 @@ export default function App() {
 
       {['PLAYING', 'RESOLVING_TRICK'].includes(gameState?.status) && (
         <div>
-          <div style={{ display: 'flex', justifyContent: 'center', gap: '8px', marginBottom: '10px', flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', justifyContent: 'center', gap: '8px', marginBottom: '10px', flexWrap: 'wrap', alignItems: 'flex-start' }}>
             {gameState.players.map((p: any, idx: number) => (
-               <div key={p.id} style={{ position: 'relative', border: p.id === gameState.players[gameState.playTurnIndex]?.id && gameState.status === 'PLAYING' ? '2px solid #ffc107' : '1px solid #333', padding: '6px', borderRadius: '6px', background: '#1e1e1e', minWidth: '60px', fontSize: '11px' }}>
+               <div key={p.id} style={{ position: 'relative', border: p.id === gameState.players[gameState.playTurnIndex]?.id && gameState.status === 'PLAYING' ? '2px solid #ffc107' : '1px solid #333', padding: '8px', borderRadius: '6px', background: '#1e1e1e', minWidth: '75px', fontSize: '12px' }}>
                  {reactions[p.id] && <div className="reaction-bubble">{reactions[p.id]}</div>}
-                 {gameState.dealerIndex === idx ? '👑 ' : ''}{p.name}<br/><small style={{color:'#ffc107'}}>{p.tricks}/{p.bid !== null ? p.bid : '-'}</small>
+                 {getRoleEmojis(idx)}{p.name}<br/>
+                 <small style={{color:'#ffc107'}}>{p.tricks}/{p.bid !== null ? p.bid : '-'}</small>
+                 
+                 {/* Персональні беджі статусу (Не показуємо в Мізері/Золотій де немає замовлень) */}
+                 {p.bid !== null && !gameState.round.label.startsWith('М') && !gameState.round.label.startsWith('З') && (
+                    <div style={{ marginTop: '5px' }}>
+                      {p.bid === 0 ? (
+                        p.tricks === 0 
+                          ? <div style={{color:'#aaa', fontSize:'10px', fontWeight:'bold', background:'rgba(255,255,255,0.1)', padding:'3px', borderRadius:'4px'}}>Пас</div>
+                          : <div style={{color:'#ff4444', fontSize:'10px', fontWeight:'bold', background:'rgba(255,68,68,0.15)', padding:'3px', borderRadius:'4px'}}>Аргх, перебрано {p.tricks}</div>
+                      ) : (
+                        <>
+                          {p.tricks === p.bid && <div style={{color:'#4CAF50', fontSize:'10px', fontWeight:'bold', background:'rgba(76,175,80,0.15)', padding:'3px', borderRadius:'4px'}}>Замовлене взято!</div>}
+                          {p.tricks > p.bid && <div style={{color:'#ff4444', fontSize:'10px', fontWeight:'bold', background:'rgba(255,68,68,0.15)', padding:'3px', borderRadius:'4px'}}>Аргх, перебрано {p.tricks - p.bid}</div>}
+                        </>
+                      )}
+                    </div>
+                 )}
                </div>
             ))}
           </div>
           
           <div style={{fontSize: '18px', marginBottom: '10px'}}>
-            Козир: <span style={{color: (gameState.round.trumpCard?.suit === '♥' || gameState.round.trumpCard?.suit === '♦') ? 'red' : 'white'}}>{gameState.round.type === 'NoTrump' ? '🚫' : gameState.round.trumpCard?.rank + gameState.round.trumpCard?.suit}</span>
+            Козир: <span style={{color: (gameState.round.trumpCard?.suit === '♥' || gameState.round.trumpCard?.suit === '♦') ? '#e53935' : (gameState.round.trumpCard?.suit === '♣' ? '#28a745' : 'white')}}>{gameState.round.type === 'NoTrump' ? '🚫' : gameState.round.trumpCard?.rank + gameState.round.trumpCard?.suit}</span>
           </div>
 
-          <div style={{fontSize: '18px', margin: '10px 0', fontWeight: 'bold'}}>
+          {renderGlobalBidStatus()}
+
+          <div style={{fontSize: isMyTurn && gameState.status === 'PLAYING' ? '30px' : '18px', margin: '10px 0', fontWeight: 'bold', textTransform: isMyTurn && gameState.status === 'PLAYING' ? 'uppercase' : 'none', transition: 'all 0.2s ease'}}>
             {gameState.status === 'RESOLVING_TRICK' ? <span style={{color: '#ffc107'}}>Підрахунок взятки...</span> : 
-             isMyTurn ? <span style={{color: '#28a745'}}>Ваш хід!</span> : <span style={{color: '#888'}}>Хід: {gameState.players[gameState.playTurnIndex]?.name}</span>}
+             isMyTurn ? <span style={{color: '#d63384'}}>Ваш хід!</span> : <span style={{color: '#888'}}>Хід: {gameState.players[gameState.playTurnIndex]?.name}</span>}
           </div>
           
           {gameState.lastTrickInfo && (
@@ -658,7 +747,7 @@ export default function App() {
             </div>
           )}
 
-          <div style={{ height: '140px', background: '#222', margin: '20px auto 10px', width: '100%', maxWidth: '340px', borderRadius: '12px', display: 'flex', justifyContent: 'center', alignItems: 'flex-end', border: '1px solid #333', paddingBottom: '10px' }}>
+          <div className={isMyTurn && gameState.status === 'PLAYING' ? 'table-active' : ''} style={{ height: '150px', background: '#1a472a', margin: '10px auto', width: '100%', maxWidth: '360px', borderRadius: '12px', display: 'flex', justifyContent: 'center', alignItems: 'flex-end', border: '2px solid #333', paddingBottom: '10px', transition: 'all 0.3s ease' }}>
             {gameState.table.map((c: any, i: number) => <CardUI key={i} card={c} label={getCardLabel(c)} disabled small isWinner={gameState.trickWinnerId === c.playerId} />)}
           </div>
 
@@ -676,8 +765,8 @@ export default function App() {
           )}
 
           <div style={{ display: 'flex', justifyContent: 'center', gap: '8px', margin: '15px 0' }}>
-            {['Вау!', 'Сука!!', 'Ахахахах'].map(r => (
-              <button key={r} onClick={() => sendReaction(r)} style={{ background: '#333', border: '1px solid #555', color: 'white', borderRadius: '15px', padding: '6px 12px', cursor: 'pointer', fontSize: '12px', fontWeight: 'bold' }}>{r}</button>
+            {['😮', '🤬', '😂', '😎'].map(r => (
+              <button key={r} onClick={() => sendReaction(r)} style={{ background: '#333', border: '1px solid #555', color: 'white', borderRadius: '15px', padding: '6px 12px', cursor: 'pointer', fontSize: '18px', fontWeight: 'bold' }}>{r}</button>
             ))}
           </div>
 
@@ -714,7 +803,7 @@ export default function App() {
                <p style={{marginBottom: '10px'}}>Оберіть масть:</p>
                <div style={{display: 'flex', flexWrap: 'wrap', justifyContent: 'center'}}>
                  {['♥', '♦', '♣', '♠'].map(s => (
-                   <button key={s} onClick={() => executePlay(jokerAction.index, { type: jokerAction.type, declaredSuit: s })} style={{fontSize: '24px', padding: '10px 15px', margin: '4px', cursor: 'pointer', background: '#444', color: (s==='♥'||s==='♦')?'#ff4444':'white', border: 'none', borderRadius: '5px'}}>{s}</button>
+                   <button key={s} onClick={() => executePlay(jokerAction.index, { type: jokerAction.type, declaredSuit: s })} style={{fontSize: '24px', padding: '10px 15px', margin: '4px', cursor: 'pointer', background: '#444', color: (s==='♥'||s==='♦')?'#e53935':(s==='♣'?'#28a745':'white'), border: 'none', borderRadius: '5px'}}>{s}</button>
                  ))}
                </div>
              </div>
